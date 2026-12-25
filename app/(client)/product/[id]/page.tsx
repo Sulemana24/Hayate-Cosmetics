@@ -5,7 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import Image from "next/image";
 import { Product } from "@/types/product";
 import { db } from "@/lib/firebase";
-import { getAuth } from "firebase/auth";
+import { getAuth, onAuthStateChanged } from "firebase/auth";
 import { useToast } from "@/components/ToastProvider";
 import { useProductReviews } from "@/hooks/useProductReviews";
 import ReviewCard from "@/components/ReviewCard";
@@ -35,9 +35,6 @@ import {
   FiClock,
   FiInfo,
 } from "react-icons/fi";
-
-// Shared tokens with the rest of the storefront: ink #1b3c35, clay #E39A89
-// (→ #c9614d for AA-safe text-on-light), sage #8FA593, cream base #FBF6EF.
 
 export default function ProductDetailPage() {
   const params = useParams();
