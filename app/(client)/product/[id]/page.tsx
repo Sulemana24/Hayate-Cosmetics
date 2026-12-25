@@ -36,6 +36,41 @@ import {
   FiInfo,
 } from "react-icons/fi";
 
+const GUEST_CART_KEY = "ama-x-guest-cart-v1";
+
+interface GuestCartItem {
+  id: string;
+  productId: string;
+  name: string;
+  imageUrl: string;
+  price: number;
+  category: string;
+  quantity: number;
+  addedAt: string;
+  buyNow?: boolean;
+  isPreOrder: boolean;
+  preOrderDate: string | null;
+  estimatedDelivery: string | null;
+}
+
+function getGuestCart(): GuestCartItem[] {
+  try {
+    const storedCart = localStorage.getItem(GUEST_CART_KEY);
+
+    if (!storedCart) return [];
+
+    const parsedCart = JSON.parse(storedCart);
+
+    return Array.isArray(parsedCart) ? parsedCart : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveGuestCart(cart: GuestCartItem[]) {
+  localStorage.setItem(GUEST_CART_KEY, JSON.stringify(cart));
+}
+
 export default function ProductDetailPage() {
   const params = useParams();
   const router = useRouter();
@@ -47,6 +82,7 @@ export default function ProductDetailPage() {
   const [isFavorite, setIsFavorite] = useState(false);
   const [isLoadingFavorite, setIsLoadingFavorite] = useState(false);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [selectedImage, setSelectedImage] = useState<string>("");
   const [quantity, setQuantity] = useState(1);
   const [isPreOrder, setIsPreOrder] = useState(false);
@@ -92,11 +128,13 @@ export default function ProductDetailPage() {
   };
 
   const handleBuyNow = async () => {
-    if (!currentUserId || !product) {
+    if (!product) return;
+
+    if (!authReady) {
       showToast({
-        title: "Error",
-        message: "You must be logged in to buy products.",
-        type: "error",
+        title: "Please wait",
+        message: "Preparing your shopping session. Try again shortly.",
+        type: "info",
       });
       return;
     }
@@ -104,35 +142,66 @@ export default function ProductDetailPage() {
     setIsAddingToCart(true);
 
     try {
-      const cartRef = doc(db, "users", currentUserId, "cart", product.id);
-      const cartSnap = await getDoc(cartRef);
+      if (currentUserId) {
+        // Signed-in customer: use Firestore.
+        const cartRef = doc(db, "users", currentUserId, "cart", product.id);
+        const cartSnap = await getDoc(cartRef);
 
-      if (!cartSnap.exists()) {
-        await setDoc(cartRef, {
-          productId: product.id,
-          name: product.name,
-          imageUrl: product.imageUrl,
-          price: product.discountedPrice,
-          category: product.category,
-          quantity,
-          addedAt: serverTimestamp(),
-          buyNow: true,
-          isPreOrder: isPreOrder,
-          preOrderDate: isPreOrder ? serverTimestamp() : null,
-          estimatedDelivery: isPreOrder ? getEstimatedDeliveryDate() : null,
-        });
+        if (!cartSnap.exists()) {
+          await setDoc(cartRef, {
+            productId: product.id,
+            name: product.name,
+            imageUrl: product.imageUrl,
+            price: product.discountedPrice,
+            category: product.category,
+            quantity,
+            addedAt: serverTimestamp(),
+            buyNow: true,
+            isPreOrder,
+            preOrderDate: isPreOrder ? serverTimestamp() : null,
+            estimatedDelivery: isPreOrder ? getEstimatedDeliveryDate() : null,
+          });
+        }
+      } else {
+        // Guest customer: use localStorage.
+        const guestCart = getGuestCart();
+
+        const existingItem = guestCart.find(
+          (item) => item.productId === product.id,
+        );
+
+        if (!existingItem) {
+          guestCart.push({
+            id: product.id,
+            productId: product.id,
+            name: product.name,
+            imageUrl: product.imageUrl || "",
+            price: product.discountedPrice,
+            category: product.category,
+            quantity,
+            addedAt: new Date().toISOString(),
+            buyNow: true,
+            isPreOrder,
+            preOrderDate: isPreOrder ? new Date().toISOString() : null,
+            estimatedDelivery: isPreOrder ? getEstimatedDeliveryDate() : null,
+          });
+
+          saveGuestCart(guestCart);
+        }
       }
 
       showToast({
         title: "Success",
         message: isPreOrder
-          ? "Pre-order placed! Proceeding to checkout..."
+          ? "Pre-order added! Proceeding to checkout..."
           : "Proceeding to checkout...",
         type: "success",
       });
 
       router.push("/checkout");
     } catch (err) {
+      console.error("Buy now error:", err);
+
       showToast({
         title: "Error",
         message: "Failed to proceed to checkout. Please try again.",
@@ -144,11 +213,13 @@ export default function ProductDetailPage() {
   };
 
   const handleAddToCart = async () => {
-    if (!currentUserId || !product) {
+    if (!product) return;
+
+    if (!authReady) {
       showToast({
-        title: "Error",
-        message: "You must be logged in to add products to cart.",
-        type: "error",
+        title: "Please wait",
+        message: "Preparing your shopping session. Try again shortly.",
+        type: "info",
       });
       return;
     }
@@ -156,38 +227,83 @@ export default function ProductDetailPage() {
     setIsAddingToCart(true);
 
     try {
-      const cartRef = doc(db, "users", currentUserId, "cart", product.id);
-      const cartSnap = await getDoc(cartRef);
+      if (currentUserId) {
+        // Signed-in customer: use Firestore.
+        const cartRef = doc(db, "users", currentUserId, "cart", product.id);
+        const cartSnap = await getDoc(cartRef);
 
-      if (cartSnap.exists()) {
-        showToast({
-          title: "Info",
-          message: "This product is already in your cart.",
-          type: "info",
-        });
+        if (cartSnap.exists()) {
+          showToast({
+            title: "Info",
+            message: "This product is already in your cart.",
+            type: "info",
+          });
+        } else {
+          await setDoc(cartRef, {
+            productId: product.id,
+            name: product.name,
+            imageUrl: product.imageUrl,
+            price: product.discountedPrice,
+            category: product.category,
+            quantity,
+            addedAt: serverTimestamp(),
+            isPreOrder,
+            preOrderDate: isPreOrder ? serverTimestamp() : null,
+            estimatedDelivery: isPreOrder ? getEstimatedDeliveryDate() : null,
+          });
+
+          showToast({
+            title: "Success",
+            message: isPreOrder
+              ? `Pre-ordered ${quantity} item(s)! Expected delivery: ${getEstimatedDeliveryDate()}`
+              : `Added ${quantity} item(s) to cart.`,
+            type: "success",
+          });
+        }
       } else {
-        await setDoc(cartRef, {
-          productId: product.id,
-          name: product.name,
-          imageUrl: product.imageUrl,
-          price: product.discountedPrice,
-          category: product.category,
-          quantity,
-          addedAt: serverTimestamp(),
-          isPreOrder: isPreOrder,
-          preOrderDate: isPreOrder ? serverTimestamp() : null,
-          estimatedDelivery: isPreOrder ? getEstimatedDeliveryDate() : null,
-        });
+        // Guest customer: use localStorage.
+        const guestCart = getGuestCart();
 
-        showToast({
-          title: "Success",
-          message: isPreOrder
-            ? `Pre-ordered ${quantity} item(s)! Expected delivery: ${getEstimatedDeliveryDate()}`
-            : `Added ${quantity} item(s) to cart.`,
-          type: "success",
-        });
+        const existingItem = guestCart.find(
+          (item) => item.productId === product.id,
+        );
+
+        if (existingItem) {
+          showToast({
+            title: "Info",
+            message: "This product is already in your cart.",
+            type: "info",
+          });
+        } else {
+          const newItem: GuestCartItem = {
+            id: product.id,
+            productId: product.id,
+            name: product.name,
+            imageUrl: product.imageUrl || "",
+            price: product.discountedPrice,
+            category: product.category,
+            quantity,
+            addedAt: new Date().toISOString(),
+            isPreOrder,
+            preOrderDate: isPreOrder ? new Date().toISOString() : null,
+            estimatedDelivery: isPreOrder ? getEstimatedDeliveryDate() : null,
+          };
+
+          guestCart.push(newItem);
+          saveGuestCart(guestCart);
+
+          showToast({
+            title: "Success",
+            message: isPreOrder
+              ? `Pre-ordered ${quantity} item(s)! Expected delivery: ${getEstimatedDeliveryDate()}`
+              : `Added ${quantity} item(s) to cart.`,
+            type: "success",
+          });
+        }
       }
     } catch (err) {
+      console.error("Add to cart error:", err);
+
       showToast({
         title: "Error",
         message: "Failed to add to cart. Please try again.",
@@ -255,10 +371,17 @@ export default function ProductDetailPage() {
   };
 
   useEffect(() => {
-    if (auth.currentUser) {
-      setCurrentUserId(auth.currentUser.uid);
-    }
-  }, [auth.currentUser]);
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setCurrentUserId(user?.uid ?? null);
+      setAuthReady(true);
+
+      if (!user) {
+        setIsFavorite(false);
+      }
+    });
+
+    return () => unsubscribe();
+  }, [auth]);
 
   useEffect(() => {
     if (!id) return;

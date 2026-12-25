@@ -192,19 +192,18 @@ export default function ClientNavbar() {
           </nav>
 
           <div className="flex items-center gap-4 md:gap-6">
-            {isLoggedIn && (
-              <Link
-                href="/favorites"
-                className="hidden md:block relative p-2 text-white hover:text-[#0f2c26] dark:hover:text-[#0f2c26]"
-              >
-                <FiHeart className="w-5 h-5" />
-                {favoritesCount > 0 && (
-                  <span className="absolute -top-1 -right-1 w-4 h-4 bg-red-500 text-white text-xs rounded-full flex items-center justify-center">
-                    {favoritesCount > 9 ? "9+" : favoritesCount}
-                  </span>
-                )}
-              </Link>
-            )}
+            <Link
+              href="/cart"
+              className="hidden md:block relative p-2 text-white hover:text-[#0f2c26] dark:hover:text-[#0f2c26]"
+            >
+              <FiShoppingCart className="w-5 h-5" />
+
+              {cartItemsCount > 0 && (
+                <span className="absolute -top-1 -right-1 w-5 h-5 bg-[#e39a89] text-white text-xs rounded-full flex items-center justify-center font-bold">
+                  {cartItemsCount > 9 ? "9+" : cartItemsCount}
+                </span>
+              )}
+            </Link>
 
             {/* Cart */}
             {isLoggedIn && (

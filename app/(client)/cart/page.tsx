@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { db } from "@/lib/firebase";
-import { getAuth } from "firebase/auth";
+import { getAuth, onAuthStateChanged } from "firebase/auth";
 import { useToast } from "@/components/ToastProvider";
 import {
   collection,
@@ -24,18 +24,44 @@ interface CartItem {
   quantity: number;
 }
 
+const GUEST_CART_KEY = "ama-x-guest-cart-v1";
+
+function getGuestCart(): CartItem[] {
+  try {
+    const storedCart = localStorage.getItem(GUEST_CART_KEY);
+
+    if (!storedCart) return [];
+
+    const parsedCart = JSON.parse(storedCart);
+
+    return Array.isArray(parsedCart) ? parsedCart : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveGuestCart(cart: CartItem[]) {
+  localStorage.setItem(GUEST_CART_KEY, JSON.stringify(cart));
+}
+
 export default function Cart() {
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [isRemoving, setIsRemoving] = useState<string | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const router = useRouter();
   const { showToast } = useToast();
   const auth = getAuth();
 
   useEffect(() => {
-    if (auth.currentUser) setCurrentUserId(auth.currentUser.uid);
-  }, [auth.currentUser]);
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setCurrentUserId(user?.uid ?? null);
+      setAuthReady(true);
+    });
+
+    return () => unsubscribe();
+  }, [auth]);
 
   const handleClick = () => {
     setLoading(true);
@@ -47,23 +73,36 @@ export default function Cart() {
   };
 
   useEffect(() => {
-    if (!currentUserId) return;
+    if (!authReady) return;
 
     const fetchCart = async () => {
       try {
         setLoading(true);
+
+        // Guest customer: load cart from localStorage
+        if (!currentUserId) {
+          setCartItems(getGuestCart());
+          return;
+        }
+
+        // Signed-in customer: load cart from Firestore
         const cartRef = collection(db, "users", currentUserId, "cart");
         const snapshot = await getDocs(cartRef);
+
         const items = snapshot.docs.map((docSnap) => {
           const data = docSnap.data() as CartItem;
           const { id: _, ...rest } = data;
+
           return {
             id: docSnap.id,
             ...rest,
           };
         });
+
         setCartItems(items);
       } catch (err) {
+        console.error("Failed to load cart:", err);
+
         showToast({
           message: "Failed to load cart items. Please try again.",
           type: "error",
@@ -74,23 +113,49 @@ export default function Cart() {
     };
 
     fetchCart();
-  }, [currentUserId]);
+  }, [authReady, currentUserId]);
 
   const handleUpdateQuantity = async (item: CartItem, delta: number) => {
-    if (!currentUserId) return;
     const newQuantity = item.quantity + delta;
+
     if (newQuantity < 1) return;
 
+    // Update the UI immediately
     setCartItems((prev) =>
       prev.map((ci) =>
-        ci.id === item.id ? { ...ci, quantity: newQuantity } : ci
-      )
+        ci.id === item.id ? { ...ci, quantity: newQuantity } : ci,
+      ),
     );
 
     try {
+      if (!currentUserId) {
+        // Guest customer: update localStorage
+        const guestCart = getGuestCart();
+
+        const updatedCart = guestCart.map((ci) =>
+          ci.id === item.id ? { ...ci, quantity: newQuantity } : ci,
+        );
+
+        saveGuestCart(updatedCart);
+        return;
+      }
+
+      // Signed-in customer: update Firestore
       const itemRef = doc(db, "users", currentUserId, "cart", item.id);
-      await updateDoc(itemRef, { quantity: newQuantity });
+
+      await updateDoc(itemRef, {
+        quantity: newQuantity,
+      });
     } catch (err) {
+      console.error("Failed to update quantity:", err);
+
+      // Restore the previous quantity if saving fails
+      setCartItems((prev) =>
+        prev.map((ci) =>
+          ci.id === item.id ? { ...ci, quantity: item.quantity } : ci,
+        ),
+      );
+
       showToast({
         message: "Failed to update item quantity. Please try again.",
         type: "error",
@@ -99,35 +164,48 @@ export default function Cart() {
   };
 
   const handleRemoveItem = async (item: CartItem) => {
-    if (!currentUserId) return;
-
     setIsRemoving(item.id);
 
     setTimeout(async () => {
-      setCartItems((prev) => prev.filter((ci) => ci.id !== item.id));
-      setIsRemoving(null);
-
       try {
-        const itemRef = doc(db, "users", currentUserId, "cart", item.id);
+        if (!currentUserId) {
+          // Guest customer: remove from localStorage
+          const guestCart = getGuestCart();
+
+          const updatedCart = guestCart.filter((ci) => ci.id !== item.id);
+
+          saveGuestCart(updatedCart);
+        } else {
+          // Signed-in customer: remove from Firestore
+          const itemRef = doc(db, "users", currentUserId, "cart", item.id);
+
+          await deleteDoc(itemRef);
+        }
+
+        setCartItems((prev) => prev.filter((ci) => ci.id !== item.id));
+
         showToast({
           title: "Item Removed",
           message: `${item.name} removed from your cart.`,
           type: "info",
         });
-        await deleteDoc(itemRef);
       } catch (err) {
+        console.error("Failed to remove item:", err);
+
         showToast({
           title: "Error",
           message: "Failed to remove item. Please try again.",
           type: "error",
         });
+      } finally {
+        setIsRemoving(null);
       }
     }, 300);
   };
 
   const totalPrice = cartItems.reduce(
     (acc, item) => acc + item.price * item.quantity,
-    0
+    0,
   );
 
   const itemCount = cartItems.reduce((acc, item) => acc + item.quantity, 0);
