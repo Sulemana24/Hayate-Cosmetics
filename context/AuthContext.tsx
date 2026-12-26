@@ -27,6 +27,13 @@ import {
 import { auth, db } from "@/lib/firebase";
 import { Favorite } from "@/types/favorite";
 
+const GUEST_CART_KEY = "ama-x-guest-cart-v1";
+const GUEST_CART_UPDATED_EVENT = "ama-x-cart-updated";
+
+interface GuestCartItem {
+  quantity?: number;
+}
+
 interface AuthContextType {
   user: User | null;
   loading: boolean;
@@ -48,12 +55,36 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function useAuth() {
   const context = useContext(AuthContext);
-  if (!context) throw new Error("useAuth must be used within an AuthProvider");
+
+  if (!context) {
+    throw new Error("useAuth must be used within an AuthProvider");
+  }
+
   return context;
 }
 
 interface AuthProviderProps {
   children: ReactNode;
+}
+
+function getGuestCartCount(): number {
+  try {
+    const storedCart = localStorage.getItem(GUEST_CART_KEY);
+
+    if (!storedCart) return 0;
+
+    const cart: GuestCartItem[] = JSON.parse(storedCart);
+
+    if (!Array.isArray(cart)) return 0;
+
+    return cart.reduce((total, item) => {
+      const quantity = Number(item.quantity ?? 1);
+
+      return total + (Number.isFinite(quantity) && quantity > 0 ? quantity : 0);
+    }, 0);
+  } catch {
+    return 0;
+  }
 }
 
 export function AuthProvider({ children }: AuthProviderProps) {
@@ -69,31 +100,59 @@ export function AuthProvider({ children }: AuthProviderProps) {
     let unsubscribeCart: (() => void) | undefined;
     let unsubscribeFav: (() => void) | undefined;
 
+    const refreshGuestCart = () => {
+      setCartItemsCount(getGuestCartCount());
+    };
+
+    const handleStorageChange = (event: StorageEvent) => {
+      if (event.key === GUEST_CART_KEY || event.key === null) {
+        refreshGuestCart();
+      }
+    };
+
+    window.addEventListener("storage", handleStorageChange);
+    window.addEventListener(GUEST_CART_UPDATED_EVENT, refreshGuestCart);
+
     const unsubscribeAuth = onAuthStateChanged(auth, (firebaseUser) => {
+      // Clean up previous subscriptions whenever authentication changes.
+      unsubscribeCart?.();
+      unsubscribeFav?.();
+
+      unsubscribeCart = undefined;
+      unsubscribeFav = undefined;
+
       setUser(firebaseUser);
       setLoading(false);
 
       if (firebaseUser) {
+        // Registered customer: use Firestore cart.
         const cartRef = collection(db, "users", firebaseUser.uid, "cart");
+
         unsubscribeCart = onSnapshot(cartRef, (snapshot) => {
           const total = snapshot.docs.reduce(
-            (acc, doc) => acc + (doc.data().quantity || 1),
+            (acc, docSnap) => acc + (Number(docSnap.data().quantity) || 1),
             0,
           );
+
           setCartItemsCount(total);
         });
 
+        // Registered customer: use Firestore favorites.
         const favRef = collection(db, "users", firebaseUser.uid, "favorites");
+
         unsubscribeFav = onSnapshot(favRef, (snapshot) => {
           const favs = snapshot.docs.map((docSnap) => ({
             id: docSnap.id,
             ...(docSnap.data() as Omit<Favorite, "id">),
           }));
+
           setFavorites(favs);
           setFavoritesCount(snapshot.size);
         });
       } else {
-        setCartItemsCount(0);
+        // Guest customer: use localStorage cart.
+        refreshGuestCart();
+
         setFavoritesCount(0);
         setFavorites([]);
       }
@@ -101,8 +160,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
     return () => {
       unsubscribeAuth();
-      if (unsubscribeCart) unsubscribeCart();
-      if (unsubscribeFav) unsubscribeFav();
+      unsubscribeCart?.();
+      unsubscribeFav?.();
+
+      window.removeEventListener("storage", handleStorageChange);
+      window.removeEventListener(GUEST_CART_UPDATED_EVENT, refreshGuestCart);
     };
   }, []);
 
@@ -125,7 +187,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
           addedAt: serverTimestamp(),
         });
       }
-    } catch (err) {}
+    } catch (err) {
+      console.error("Favorite update failed:", err);
+    }
   };
 
   const login = async (email: string, password: string) => {
@@ -144,7 +208,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
     );
 
     if (name && userCredential.user) {
-      await updateProfile(userCredential.user, { displayName: name });
+      await updateProfile(userCredential.user, {
+        displayName: name,
+      });
     }
 
     await setDoc(doc(db, "users", userCredential.user.uid), {

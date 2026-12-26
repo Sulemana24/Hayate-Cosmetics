@@ -42,6 +42,7 @@ function getGuestCart(): CartItem[] {
 
 function saveGuestCart(cart: CartItem[]) {
   localStorage.setItem(GUEST_CART_KEY, JSON.stringify(cart));
+  window.dispatchEvent(new Event("ama-x-cart-updated"));
 }
 
 export default function Cart() {

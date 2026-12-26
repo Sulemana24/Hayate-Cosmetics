@@ -19,6 +19,33 @@ import {
   FiMapPin,
 } from "react-icons/fi";
 
+const GUEST_CART_KEY = "ama-x-guest-cart-v1";
+const GUEST_CART_UPDATED_EVENT = "ama-x-cart-updated";
+
+function getGuestCart(): CartItem[] {
+  try {
+    const storedCart = localStorage.getItem(GUEST_CART_KEY);
+
+    if (!storedCart) return [];
+
+    const parsedCart = JSON.parse(storedCart);
+
+    return Array.isArray(parsedCart) ? parsedCart : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveGuestCart(cart: CartItem[]) {
+  localStorage.setItem(GUEST_CART_KEY, JSON.stringify(cart));
+
+  window.dispatchEvent(new Event(GUEST_CART_UPDATED_EVENT));
+}
+
+function getGuestOrderTokenKey(orderId: string) {
+  return `ama-x-guest-order-${orderId}`;
+}
+
 interface CartItem {
   id: string;
   productId: string;
@@ -69,6 +96,7 @@ interface CreatedOrder {
   orderCode: string;
   amount: number;
   currency: string;
+  guestAccessToken?: string;
 }
 
 interface CreateOrderResponse {
@@ -77,6 +105,7 @@ interface CreateOrderResponse {
   orderCode?: string;
   amount?: number;
   currency?: string;
+  guestAccessToken?: string;
   message?: string;
   error?: string;
 }
@@ -165,23 +194,28 @@ export default function CheckoutPage() {
         }));
       } else {
         setCurrentUserId(null);
-        router.push("/login?redirect=/checkout");
       }
     });
 
     return () => unsubscribe();
-  }, [router, auth]);
+  }, [auth]);
 
   useEffect(() => {
-    if (!currentUserId) {
-      setLoading(false);
-      return;
-    }
+    if (!authReady) return;
 
     const fetchCart = async () => {
       try {
         setLoading(true);
 
+        if (!currentUserId) {
+          // Guest customer: load cart from localStorage.
+          const guestCart = getGuestCart();
+
+          setCartItems(guestCart);
+          return;
+        }
+
+        // Registered customer: load cart from Firestore.
         const cartRef = collection(db, "users", currentUserId, "cart");
 
         const snapshot = await getDocs(cartRef);
@@ -197,6 +231,8 @@ export default function CheckoutPage() {
 
         setCartItems(items);
       } catch (error) {
+        console.error("Cart loading error:", error);
+
         showToast({
           type: "error",
           message: "Failed to load cart items. Please try again.",
@@ -207,7 +243,7 @@ export default function CheckoutPage() {
     };
 
     fetchCart();
-  }, [currentUserId, showToast]);
+  }, [authReady, currentUserId, showToast]);
 
   const loadPaystackScript = () => {
     if (document.querySelector('script[src*="paystack"]')) {
@@ -246,20 +282,15 @@ export default function CheckoutPage() {
 
     const user = auth.currentUser;
 
-    if (!user) {
-      throw new Error("Your session has expired. Please log in again.");
-    }
-
     try {
       setCreatingOrder(true);
 
-      const idToken = await user.getIdToken(true);
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      };
 
-      if (!idToken) {
-        throw new Error("Unable to authenticate your session.");
-      }
-
-      const payload = {
+      const payload: Record<string, unknown> = {
         firstName: formData.firstName.trim(),
         lastName: formData.lastName.trim(),
         email: formData.email.trim(),
@@ -271,19 +302,32 @@ export default function CheckoutPage() {
         country: formData.country,
       };
 
+      if (user) {
+        // Registered customer: authenticate with Firebase.
+        const idToken = await user.getIdToken(true);
+
+        if (!idToken) {
+          throw new Error("Unable to authenticate your session.");
+        }
+
+        headers.Authorization = `Bearer ${idToken}`;
+      } else {
+        // Guest customer: send product IDs and quantities.
+        if (cartItems.length === 0) {
+          throw new Error("Your cart is empty.");
+        }
+
+        payload.cartItems = cartItems.map((item) => ({
+          productId: item.productId,
+          quantity: item.quantity,
+        }));
+      }
+
       const response = await fetch("/api/checkout/create-order", {
         method: "POST",
-
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          Authorization: `Bearer ${idToken}`,
-        },
-
+        headers,
         credentials: "same-origin",
-
         cache: "no-store",
-
         body: JSON.stringify(payload),
       });
 
@@ -307,14 +351,10 @@ export default function CheckoutPage() {
         );
       }
 
-      if (!data?.success) {
+      if (!data?.success || !data.orderId) {
         throw new Error(
           data?.message || "The server could not create your order.",
         );
-      }
-
-      if (!data.orderId) {
-        throw new Error("The server created an invalid order.");
       }
 
       const createdOrder: CreatedOrder = {
@@ -322,21 +362,36 @@ export default function CheckoutPage() {
         orderCode: String(data.orderCode || data.orderId),
         amount: Number(data.amount),
         currency: data.currency || "GHS",
+        guestAccessToken: data.guestAccessToken,
       };
 
       if (!Number.isFinite(createdOrder.amount) || createdOrder.amount <= 0) {
         throw new Error("Invalid order amount returned by the server.");
       }
 
-      setTempOrderId(createdOrder.orderId);
+      // Save the guest access token for payment verification
+      // and subsequent guest order tracking.
+      if (!user) {
+        if (!createdOrder.guestAccessToken) {
+          throw new Error(
+            "The server did not return your guest order access token.",
+          );
+        }
 
+        sessionStorage.setItem(
+          getGuestOrderTokenKey(createdOrder.orderId),
+          createdOrder.guestAccessToken,
+        );
+      }
+
+      setTempOrderId(createdOrder.orderId);
       tempOrderIdRef.current = createdOrder.orderId;
 
       return createdOrder;
     } catch (error) {
       if (error instanceof TypeError && error.message === "Failed to fetch") {
         throw new Error(
-          "Unable to connect to the checkout server. Make sure your Next.js server is running and that /api/checkout/create-order exists.",
+          "Unable to connect to the checkout server. Please try again.",
         );
       }
 
@@ -347,25 +402,42 @@ export default function CheckoutPage() {
   };
 
   const verifyPayment = async (reference: string, orderId: string) => {
-    if (!auth.currentUser) {
-      throw new Error("Your session has expired. Please log in again.");
-    }
+    const user = auth.currentUser;
 
-    const idToken = await auth.currentUser.getIdToken();
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+
+    const payload: Record<string, unknown> = {
+      reference,
+      orderId,
+    };
+
+    if (user) {
+      // Registered customer.
+      const idToken = await user.getIdToken();
+
+      headers.Authorization = `Bearer ${idToken}`;
+    } else {
+      // Guest customer.
+      const guestAccessToken = sessionStorage.getItem(
+        getGuestOrderTokenKey(orderId),
+      );
+
+      if (!guestAccessToken) {
+        throw new Error(
+          "Guest order access token is missing. Please contact support with your order ID.",
+        );
+      }
+
+      payload.guestAccessToken = guestAccessToken;
+    }
 
     const response = await fetch("/api/checkout/verify-payment", {
       method: "POST",
-
-      headers: {
-        "Content-Type": "application/json",
-
-        Authorization: `Bearer ${idToken}`,
-      },
-
-      body: JSON.stringify({
-        reference,
-        orderId,
-      }),
+      headers,
+      body: JSON.stringify(payload),
+      cache: "no-store",
     });
 
     const data = await response.json();
@@ -395,23 +467,32 @@ export default function CheckoutPage() {
     try {
       setProcessing(true);
 
-      await verifyPayment(response.reference, orderId);
+      const verification = await verifyPayment(response.reference, orderId);
 
       setPaymentSuccess(true);
-
       setProcessing(false);
-
       setOrderId(orderId);
-
       setCartItems([]);
 
+      if (!auth.currentUser) {
+        saveGuestCart([]);
+      }
+
       showToast({
-        type: "success",
-        message: "Payment successful! Your order has been confirmed.",
+        type: verification.requiresAttention ? "warning" : "success",
+        message: verification.requiresAttention
+          ? "Payment received. Your order requires stock confirmation. Our team will assist you."
+          : "Payment successful! Your order has been confirmed.",
       });
 
       setTimeout(() => {
-        router.push("/orders?payment=success");
+        if (auth.currentUser) {
+          router.push("/orders?payment=success");
+        } else {
+          router.push(
+            `/order-confirmation?orderId=${encodeURIComponent(orderId)}`,
+          );
+        }
       }, 3000);
     } catch (error) {
       showToast({
@@ -512,7 +593,7 @@ export default function CheckoutPage() {
       return;
     }
 
-    if (!auth.currentUser) {
+    /* if (!auth.currentUser) {
       showToast({
         type: "error",
         message: "You must be logged in to proceed with payment.",
@@ -521,7 +602,7 @@ export default function CheckoutPage() {
       router.push("/login?redirect=/checkout");
 
       return;
-    }
+    } */
 
     if (!paystackLoaded) {
       showToast({
@@ -716,10 +797,16 @@ export default function CheckoutPage() {
 
             <div className="flex flex-col sm:flex-row gap-3 sm:gap-4 justify-center">
               <button
-                onClick={() => router.push("/orders")}
+                onClick={() =>
+                  router.push(
+                    currentUserId
+                      ? "/orders"
+                      : `/order-confirmation?orderId=${encodeURIComponent(orderId)}`,
+                  )
+                }
                 className="px-4 py-2.5 sm:px-6 sm:py-3 bg-[#d87a6a] text-white rounded-lg hover:bg-[#c76a5a] transition-colors text-sm sm:text-base w-full sm:w-auto"
               >
-                View Orders
+                View Order
               </button>
 
               <button

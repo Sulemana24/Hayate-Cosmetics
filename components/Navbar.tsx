@@ -386,25 +386,24 @@ export default function ClientNavbar() {
 
               <div className="flex flex-col gap-3 border-t border-gray-100 dark:border-gray-800 pt-4">
                 {isLoggedIn && (
-                  <>
-                    <Link
-                      href="/favorites"
-                      onClick={() => setIsMenuOpen(false)}
-                      className="flex items-center gap-2 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 px-4 py-3 rounded-xl"
-                    >
-                      <FiHeart className="w-5 h-5" />
-                      Favorites {favoritesCount > 0 && `(${favoritesCount})`}
-                    </Link>
-                    <Link
-                      href="/cart"
-                      onClick={() => setIsMenuOpen(false)}
-                      className="flex items-center gap-2 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 px-4 py-3 rounded-xl"
-                    >
-                      <FiShoppingCart className="w-5 h-5" />
-                      Cart {cartItemsCount > 0 && `(${cartItemsCount})`}
-                    </Link>
-                  </>
+                  <Link
+                    href="/favorites"
+                    onClick={() => setIsMenuOpen(false)}
+                    className="flex items-center gap-2 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 px-4 py-3 rounded-xl"
+                  >
+                    <FiHeart className="w-5 h-5" />
+                    Favorites {favoritesCount > 0 && `(${favoritesCount})`}
+                  </Link>
                 )}
+
+                <Link
+                  href="/cart"
+                  onClick={() => setIsMenuOpen(false)}
+                  className="flex items-center gap-2 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 px-4 py-3 rounded-xl"
+                >
+                  <FiShoppingCart className="w-5 h-5" />
+                  Cart {cartItemsCount > 0 && `(${cartItemsCount})`}
+                </Link>
                 <button
                   onClick={toggleDarkMode}
                   className="flex items-center gap-2 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 px-4 py-3 rounded-xl"

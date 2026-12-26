@@ -1,4 +1,3 @@
-// Toast.js
 import React, { useEffect } from "react";
 
 /**
@@ -27,8 +26,8 @@ export default function Toast({ toast, onClose }) {
         type === "success"
           ? "bg-green-50 border-green-500 text-green-800"
           : type === "error"
-          ? "bg-red-50 border-red-500 text-red-800"
-          : "bg-blue-50 border-blue-500 text-blue-800"
+            ? "bg-red-50 border-red-500 text-red-800"
+            : "bg-blue-50 border-blue-500 text-blue-800"
       }`}
     >
       <div className="flex justify-between items-start">

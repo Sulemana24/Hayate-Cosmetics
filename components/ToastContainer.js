@@ -2,7 +2,7 @@ import React from "react";
 import Toast from "./Toast";
 
 /**
- * @param {{ toasts: Array<import("./Toast").ToastData>, hideToast: (id: string) => void }} props
+ * @param {{ toasts: Array<import("./ToastProvider").ToastData>, hideToast: (id: string) => void }} props
  */
 export default function ToastContainer({ toasts, hideToast }) {
   if (!toasts.length) return null;
